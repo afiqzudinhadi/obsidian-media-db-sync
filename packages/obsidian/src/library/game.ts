@@ -1,7 +1,8 @@
 import type { LibraryNoteCtx, MediaTypeSpec, ResolveCandidate, ResolveOutcome, SpecDeps } from 'packages/obsidian/src/library/types';
+import type { RichFrontmatter } from 'packages/obsidian/src/watchlist/parse';
 import { stripQuotes, extractMyNotes, extractCustomSections, type CustomSection } from 'packages/obsidian/src/watchlist/parse';
 import { yamlList, yamlScalar, quotedOrNull } from 'packages/obsidian/src/watchlist/yaml';
-import { deriveRating } from 'packages/obsidian/src/library/convert';
+import { deriveRating, richOf, richStr, richList, richNum, listOr, orStr, orStrNull, priorSynopsis } from 'packages/obsidian/src/library/convert';
 
 const STEAM_STORE_BASE = 'https://store.steampowered.com';
 const RAWG_BASE = 'https://api.rawg.io/api';
@@ -48,6 +49,55 @@ export interface GameRecord {
 	description: string;
 }
 
+/** Stored release date -> ISO: canonical ISO passes through; stock Media DB `DD/MM/YYYY` and Steam
+ * `2 Mar, 2018` are converted; anything unrecognised is kept verbatim (never dropped). */
+export function normalizeReleaseDate(raw: string): string {
+	const s = raw.trim();
+	if (!s) return '';
+	if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+	const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+	if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+	return orStr(parseSteamDate(s), s);
+}
+
+const SYNOPSIS_FACTS = ['Developer', 'Publisher', 'Platforms'];
+
+/** Every API-derived field the note already carries (canonical key first, stock Media DB key second). */
+interface PrevGameMeta {
+	title: string;
+	developer: string[];
+	publisher: string[];
+	platforms: string[];
+	genre: string[];
+	releaseDate: string;
+	metacritic: number | null;
+	steamAppid: string;
+	poster: string | null;
+	url: string;
+	description: string;
+}
+
+function prevGameMeta(rich: RichFrontmatter, body: string): PrevGameMeta {
+	// stock Steam notes keep the appid in `id` and the Steam review score in `onlineRating`;
+	// both are only meaningful when the note actually came from Steam
+	const fromSteam = richStr(rich, 'dataSource') === 'SteamAPI';
+	const legacyId = richStr(rich, 'id');
+	const legacyScore = fromSteam ? richNum(rich, 'onlineRating') : null;
+	return {
+		title: richStr(rich, 'title'),
+		developer: richList(rich, 'developer', 'developers'),
+		publisher: richList(rich, 'publisher', 'publishers'),
+		platforms: richList(rich, 'platforms'),
+		genre: richList(rich, 'genre', 'genres'),
+		releaseDate: normalizeReleaseDate(richStr(rich, 'release_date', 'releaseDate')),
+		metacritic: richNum(rich, 'metacritic') ?? (legacyScore === 0 ? null : legacyScore),
+		steamAppid: orStr(richStr(rich, 'steam_appid'), fromSteam && /^\d+$/.test(legacyId) ? legacyId : ''),
+		poster: orStrNull(richStr(rich, 'poster', 'image')),
+		url: richStr(rich, 'url'),
+		description: priorSynopsis(rich, body, SYNOPSIS_FACTS),
+	};
+}
+
 function derivePlayStatus(prev: Record<string, string>): string {
 	const canonical = stripQuotes(prev['play_status']);
 	if (canonical) return canonical;
@@ -62,55 +112,56 @@ function derivePlayStatus(prev: Record<string, string>): string {
  * are preserved once set on either side, never dropped by the other source's enrich pass.
  * Steam never reports a usable platform list here, so Steam-sourced records default to ['PC'].
  */
-export function buildGame(source: 'steam' | 'rawg', data: any, prev: Record<string, string>): GameRecord {
+export function buildGame(source: 'steam' | 'rawg', data: any, prev: Record<string, string>, prevRich?: RichFrontmatter, body = ''): GameRecord {
+	const p = prevGameMeta(richOf(prev, prevRich), body);
 	const { rating, ratingStars } = deriveRating(prev);
 	const playStatus = derivePlayStatus(prev);
-	const prevSteamAppid = stripQuotes(prev['steam_appid']);
+	const prevSteamAppid = p.steamAppid;
 	const prevRawgId = stripQuotes(prev['rawg_id']);
 
 	if (source === 'steam') {
 		const steamAppid = data.steam_appid != null ? String(data.steam_appid) : prevSteamAppid;
 		return {
-			title: data.name ?? '',
+			title: orStr(data.name, p.title),
 			playStatus,
 			rating,
 			ratingStars,
-			developer: Array.isArray(data.developers) ? data.developers.filter(Boolean) : [],
-			publisher: Array.isArray(data.publishers) ? data.publishers.filter(Boolean) : [],
+			developer: listOr(data.developers, p.developer),
+			publisher: listOr(data.publishers, p.publisher),
 			platforms: ['PC'],
-			genre: Array.isArray(data.genres) ? data.genres.map((g: any) => g.description).filter(Boolean) : [],
-			releaseDate: parseSteamDate(data.release_date?.date ?? ''),
-			metacritic: typeof data.metacritic?.score === 'number' ? data.metacritic.score : null,
+			genre: listOr(Array.isArray(data.genres) ? data.genres.map((g: any) => g.description) : [], p.genre),
+			releaseDate: orStr(parseSteamDate(data.release_date?.date ?? ''), p.releaseDate),
+			metacritic: typeof data.metacritic?.score === 'number' ? data.metacritic.score : p.metacritic,
 			steamAppid,
 			rawgId: prevRawgId, // enrich-by-steam never touches an existing rawg_id
-			poster: data.header_image ?? null,
+			poster: orStrNull(data.header_image, p.poster),
 			url: `${STEAM_STORE_BASE}/app/${steamAppid}`,
-			description: data.short_description ?? '',
+			description: orStr(data.short_description, p.description),
 		};
 	}
 
 	// rawg
 	const rawgId = data.id != null ? String(data.id) : prevRawgId;
-	const prevUrl = stripQuotes(prev['url']);
+	const prevUrl = p.url;
 	return {
-		title: data.name ?? '',
+		title: orStr(data.name, p.title),
 		playStatus,
 		rating,
 		ratingStars,
-		developer: Array.isArray(data.developers) ? data.developers.map((d: any) => d.name).filter(Boolean) : [],
-		publisher: Array.isArray(data.publishers) ? data.publishers.map((p: any) => p.name).filter(Boolean) : [],
-		platforms: Array.isArray(data.platforms) ? data.platforms.map((p: any) => p.platform?.name).filter(Boolean) : [],
-		genre: Array.isArray(data.genres) ? data.genres.map((g: any) => g.name).filter(Boolean) : [],
-		releaseDate: typeof data.released === 'string' ? data.released.slice(0, 10) : '',
-		metacritic: typeof data.metacritic === 'number' ? data.metacritic : null,
+		developer: listOr(Array.isArray(data.developers) ? data.developers.map((d: any) => d.name) : [], p.developer),
+		publisher: listOr(Array.isArray(data.publishers) ? data.publishers.map((x: any) => x.name) : [], p.publisher),
+		platforms: listOr(Array.isArray(data.platforms) ? data.platforms.map((x: any) => x.platform?.name) : [], p.platforms),
+		genre: listOr(Array.isArray(data.genres) ? data.genres.map((g: any) => g.name) : [], p.genre),
+		releaseDate: orStr(typeof data.released === 'string' ? data.released.slice(0, 10) : '', p.releaseDate),
+		metacritic: typeof data.metacritic === 'number' ? data.metacritic : p.metacritic,
 		steamAppid: prevSteamAppid, // enrich-by-rawg never touches an existing steam_appid
 		rawgId,
-		poster: data.background_image ?? null,
+		poster: orStrNull(data.background_image, p.poster),
 		// RAWG's documented detail payload carries no site url/slug we can trust; keep whatever
 		// the note already had (usually the Steam store page from the vault skeleton), else fall
 		// back to an id-based RAWG link rather than inventing anything.
 		url: prevUrl || (rawgId ? `https://rawg.io/games/${rawgId}` : ''),
-		description: data.description_raw ?? '',
+		description: orStr(data.description_raw, p.description),
 	};
 }
 
@@ -124,30 +175,29 @@ export function buildGame(source: 'steam' | 'rawg', data: any, prev: Record<stri
  * the vault skeleton) untouched -- no synthetic link is built without a resolved id. `title`
  * falls back to the filename (minus `.md`) when the note has no title field at all.
  */
-export function buildGameLocal(prev: Record<string, string>, filename: string): GameRecord {
-	const title = stripQuotes(prev['title']) || filename.replace(/\.md$/, '');
+export function buildGameLocal(prev: Record<string, string>, filename: string, prevRich?: RichFrontmatter, body = ''): GameRecord {
+	const p = prevGameMeta(richOf(prev, prevRich), body);
+	const title = orStr(p.title, filename.replace(/\.md$/, ''));
 	const { rating, ratingStars } = deriveRating(prev);
 	const playStatus = derivePlayStatus(prev);
-	const steamAppid = stripQuotes(prev['steam_appid']);
 	const rawgId = stripQuotes(prev['rawg_id']);
-	const url = stripQuotes(prev['url']);
 
 	return {
 		title,
 		playStatus,
 		rating,
 		ratingStars,
-		developer: [],
-		publisher: [],
-		platforms: [],
-		genre: [],
-		releaseDate: '',
-		metacritic: null,
-		steamAppid,
+		developer: p.developer,
+		publisher: p.publisher,
+		platforms: p.platforms,
+		genre: p.genre,
+		releaseDate: p.releaseDate,
+		metacritic: p.metacritic,
+		steamAppid: p.steamAppid,
 		rawgId,
-		poster: null,
-		url,
-		description: '',
+		poster: p.poster,
+		url: p.url,
+		description: p.description,
 	};
 }
 
@@ -273,7 +323,12 @@ export const gameSpec: MediaTypeSpec = {
 			const pick = pickUniqueExact(items, query, (it: any) => String(it.name ?? ''));
 			if (pick) return { patches: { steam_appid: String(pick.id) } };
 			if (items.length > 0) {
-				deps.log(`ambiguous "${query}": candidates: ${items.slice(0, 3).map((it: any) => candidateSummary('appid', it.id, it.name ?? '')).join('; ')}`);
+				deps.log(
+					`ambiguous "${query}": candidates: ${items
+						.slice(0, 3)
+						.map((it: any) => candidateSummary('appid', it.id, it.name ?? ''))
+						.join('; ')}`,
+				);
 				steamCandidates = items
 					.slice(0, 6)
 					.filter((it: any) => it.id != null)
@@ -294,7 +349,12 @@ export const gameSpec: MediaTypeSpec = {
 			if (pick) return { patches: { rawg_id: String(pick.id) } };
 			if (results.length > 0) {
 				const year = (it: any) => (typeof it.released === 'string' ? it.released.slice(0, 4) : '');
-				deps.log(`ambiguous "${query}": candidates: ${results.slice(0, 3).map((it: any) => candidateSummary('rawg_id', it.id, it.name ?? '', year(it))).join('; ')}`);
+				deps.log(
+					`ambiguous "${query}": candidates: ${results
+						.slice(0, 3)
+						.map((it: any) => candidateSummary('rawg_id', it.id, it.name ?? '', year(it)))
+						.join('; ')}`,
+				);
 			}
 		} catch (e) {
 			deps.log(`game rawg search failed for "${query}": ${String(e)}`);
@@ -318,7 +378,7 @@ export const gameSpec: MediaTypeSpec = {
 			}
 			const entry = json?.[steamAppid];
 			if (entry?.success && entry.data) {
-				const record = buildGame('steam', entry.data, fm);
+				const record = buildGame('steam', entry.data, fm, ctx.rich, ctx.body);
 				const content = renderGame(record, extractMyNotes(ctx.body), extractCustomSections(ctx.body));
 				return { content, flipped: false };
 			}
@@ -345,7 +405,7 @@ export const gameSpec: MediaTypeSpec = {
 				deps.log(`game rawg detail returned no usable data for rawg_id ${rawgId}`);
 				return null;
 			}
-			const record = buildGame('rawg', data, fm);
+			const record = buildGame('rawg', data, fm, ctx.rich, ctx.body);
 			const content = renderGame(record, extractMyNotes(ctx.body), extractCustomSections(ctx.body));
 			return { content, flipped: false };
 		}
@@ -354,7 +414,7 @@ export const gameSpec: MediaTypeSpec = {
 	},
 
 	convertLocal(ctx: LibraryNoteCtx): string {
-		const record = buildGameLocal(ctx.frontmatter, ctx.filename);
+		const record = buildGameLocal(ctx.frontmatter, ctx.filename, ctx.rich, ctx.body);
 		return renderGame(record, extractMyNotes(ctx.body), extractCustomSections(ctx.body));
 	},
 };

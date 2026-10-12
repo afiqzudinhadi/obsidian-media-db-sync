@@ -1,5 +1,5 @@
 import type { LibraryNoteCtx, MediaTypeSpec, ResolveCandidate, SpecDeps } from 'packages/obsidian/src/library/types';
-import { parseNote, stripQuotes } from 'packages/obsidian/src/watchlist/parse';
+import { parseNote, parseFrontmatterRich, stripQuotes } from 'packages/obsidian/src/watchlist/parse';
 import { patchFrontmatter } from 'packages/obsidian/src/watchlist/patchFrontmatter';
 import { withRateLimitRetry } from 'packages/obsidian/src/watchlist/SyncEngine';
 
@@ -74,7 +74,7 @@ export async function libraryFolderSync(spec: MediaTypeSpec, deps: LibraryEngine
 				// builds canonical `<type>_item` content purely from what the note already has, no
 				// network. One-time in practice: re-parsing the converted note yields byte-identical
 				// output next pass, so diff-on-write means it's never rewritten (or re-counted) again.
-				const localCtx: LibraryNoteCtx = { frontmatter, body, filename };
+				const localCtx: LibraryNoteCtx = { frontmatter, body, filename, rich: parseFrontmatterRich(content) };
 				const converted = spec.convertLocal(localCtx);
 				if (converted !== content) {
 					report.convertedLocal++;
@@ -87,7 +87,7 @@ export async function libraryFolderSync(spec: MediaTypeSpec, deps: LibraryEngine
 				report.skippedStatic++;
 				continue;
 			}
-			const ctx: LibraryNoteCtx = { frontmatter, body, filename };
+			const ctx: LibraryNoteCtx = { frontmatter, body, filename, rich: parseFrontmatterRich(content) };
 			const result = await withRateLimitRetry(() => spec.sync(ctx, deps.specDeps), deps.sleep);
 			if (!result) {
 				report.skippedNoData++;
@@ -129,7 +129,7 @@ export async function libraryFolderResolve(spec: MediaTypeSpec, deps: LibraryEng
 				continue;
 			}
 			if (spec.hasId(frontmatter)) continue; // already resolved
-			const ctx: LibraryNoteCtx = { frontmatter, body, filename };
+			const ctx: LibraryNoteCtx = { frontmatter, body, filename, rich: parseFrontmatterRich(content) };
 			const outcome = await withRateLimitRetry(() => spec.resolve(ctx, deps.specDeps), deps.sleep);
 			if (!outcome) {
 				report.ambiguous.push(note.path);

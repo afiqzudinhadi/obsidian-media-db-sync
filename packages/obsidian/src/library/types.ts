@@ -6,6 +6,9 @@ export interface LibraryNoteCtx {
 	frontmatter: Record<string, string>;
 	body: string;
 	filename: string;
+	// Structure-aware frontmatter (block lists / block scalars / inline lists intact). Set by the
+	// engine; specs fall back to deriving it from `frontmatter` when absent.
+	rich?: Record<string, string | string[]>;
 }
 
 /** One candidate offered to the user when resolve() can't pick a unique match on its own. */

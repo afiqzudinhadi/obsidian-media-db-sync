@@ -1,8 +1,9 @@
 import type { LibraryNoteCtx, MediaTypeSpec, ResolveCandidate, ResolveOutcome, SpecDeps } from 'packages/obsidian/src/library/types';
 import { parseFeed, latestChapter } from 'packages/obsidian/src/library/rss';
+import type { RichFrontmatter } from 'packages/obsidian/src/watchlist/parse';
 import { stripQuotes, extractMyNotes, extractCustomSections, type CustomSection } from 'packages/obsidian/src/watchlist/parse';
 import { yamlList, yamlScalar, quotedOrNull } from 'packages/obsidian/src/watchlist/yaml';
-import { deriveReadStatus, deriveRating, parseNumOrNull } from 'packages/obsidian/src/library/convert';
+import { deriveReadStatus, deriveRating, parseNumOrNull, richOf, richStr, richList, richNum, listOr, orStr, orStrNull, priorSynopsis } from 'packages/obsidian/src/library/convert';
 import { TmdbRateLimitError } from 'packages/obsidian/src/watchlist/SyncEngine';
 
 const JIKAN_BASE = 'https://api.jikan.moe/v4';
@@ -98,6 +99,60 @@ function stripNullSentinel(s: string): string {
 	return s === 'null' ? '' : s;
 }
 
+const SYNOPSIS_FACTS = ['Authors'];
+
+/** Jikan `[{ name }]` arrays (authors/genres) -> names; anything malformed -> []. */
+function namesOf(items: unknown): unknown[] {
+	return Array.isArray(items) ? items.map((x: { name?: unknown } | null) => x?.name) : [];
+}
+
+/** Every API-derived field the note already carries (canonical key first, stock Media DB key
+ * second) -- the fallback source whenever a fresh API payload lacks a field. */
+interface PrevMangaMeta {
+	title: string;
+	engName: string;
+	chapters: number | null;
+	volumes: number | null;
+	status: string;
+	authors: string[];
+	genre: string[];
+	score: number | null;
+	publishedFrom: string | null;
+	publishedTo: string | null;
+	poster: string | null;
+	url: string;
+	synopsis: string;
+}
+
+function prevMangaMeta(rich: RichFrontmatter, body: string): PrevMangaMeta {
+	const title = richStr(rich, 'title');
+	const legacyEnglish = richStr(rich, 'englishTitle');
+	// stock `onlineRating` is only a MAL score when the note came from MAL (Comic Vine's is not)
+	const legacyScore = richStr(rich, 'dataSource') === 'MALAPIManga' ? richNum(rich, 'onlineRating') : null;
+	return {
+		title,
+		engName: orStr(richStr(rich, 'eng_name'), legacyEnglish !== title ? legacyEnglish : ''),
+		chapters: richNum(rich, 'chapters'),
+		volumes: richNum(rich, 'volumes'),
+		status: richStr(rich, 'status'),
+		authors: richList(rich, 'authors'),
+		genre: richList(rich, 'genre', 'genres'),
+		score: richNum(rich, 'score') ?? (legacyScore === 0 ? null : legacyScore),
+		publishedFrom: orStrNull(richStr(rich, 'published_from', 'publishedFrom')),
+		publishedTo: orStrNull(richStr(rich, 'published_to', 'publishedTo')),
+		poster: orStrNull(richStr(rich, 'poster', 'image')),
+		url: richStr(rich, 'url'),
+		synopsis: priorSynopsis(rich, body, SYNOPSIS_FACTS),
+	};
+}
+
+/** Fresh english title when the payload carries one (cleared when it equals the main title);
+ * payload without any english title -> keep the note's existing eng_name. */
+function deriveEngName(english: unknown, title: string, prev: string): string {
+	if (typeof english !== 'string' || english === '') return prev;
+	return english !== title ? english : '';
+}
+
 /**
  * Pure mapper: Jikan `/manga/{id}/full` payload (the unwrapped `data` object) + prev
  * frontmatter -> canonical MangaRecord. User-managed fields (read_status, rating,
@@ -105,10 +160,10 @@ function stripNullSentinel(s: string): string {
  * are preserved from prev (with legacy-skeleton fallback); everything else is freshly
  * derived from the Jikan response on every call.
  */
-export function buildManga(jikan: any, prev: Record<string, string>): MangaRecord {
-	const title: string = jikan.title ?? '';
-	const titleEnglish: string = jikan.title_english ?? '';
-	const engName = titleEnglish && titleEnglish !== title ? titleEnglish : '';
+export function buildManga(jikan: any, prev: Record<string, string>, prevRich?: RichFrontmatter, body = ''): MangaRecord {
+	const p = prevMangaMeta(richOf(prev, prevRich), body);
+	const title = orStr(jikan.title, p.title);
+	const engName = deriveEngName(jikan.title_english, title, p.engName);
 
 	const { rating, ratingStars } = deriveRating(prev);
 	const readStatus = deriveReadStatus(prev);
@@ -127,21 +182,21 @@ export function buildManga(jikan: any, prev: Record<string, string>): MangaRecor
 		lastReadChapter,
 		latestChapter: parseNumOrNull(prev['latest_chapter']),
 		lastChapterDate: stripNullSentinel(stripQuotes(prev['last_chapter_date'])),
-		chapters: jikan.chapters ?? null,
-		volumes: jikan.volumes ?? null,
-		status: jikan.status ?? '',
-		authors: (jikan.authors ?? []).map((a: any) => a.name).filter(Boolean),
-		genre: (jikan.genres ?? []).map((g: any) => g.name).filter(Boolean),
-		score,
-		publishedFrom: jikan.published?.from ? String(jikan.published.from).slice(0, 10) : null,
-		publishedTo: jikan.published?.to ? String(jikan.published.to).slice(0, 10) : null,
-		malId: jikan.mal_id != null ? String(jikan.mal_id) : '',
+		chapters: jikan.chapters ?? p.chapters,
+		volumes: jikan.volumes ?? p.volumes,
+		status: orStr(jikan.status, p.status),
+		authors: listOr(namesOf(jikan.authors), p.authors),
+		genre: listOr(namesOf(jikan.genres), p.genre),
+		score: score ?? p.score,
+		publishedFrom: jikan.published?.from ? String(jikan.published.from).slice(0, 10) : p.publishedFrom,
+		publishedTo: jikan.published?.to ? String(jikan.published.to).slice(0, 10) : p.publishedTo,
+		malId: jikan.mal_id != null ? String(jikan.mal_id) : stripQuotes(prev['mal_id']),
 		anilistId: stripQuotes(prev['anilist_id']), // Jikan has no AniList concept -- carried through untouched
 		mangadexId,
 		rss,
-		poster: jikan.images?.jpg?.large_image_url ?? null,
-		url: jikan.url ?? '',
-		synopsis: jikan.synopsis ?? '',
+		poster: orStrNull(jikan.images?.jpg?.large_image_url, p.poster),
+		url: orStr(jikan.url, p.url),
+		synopsis: orStr(jikan.synopsis, p.synopsis),
 	};
 }
 
@@ -154,40 +209,46 @@ export function buildManga(jikan: any, prev: Record<string, string>): MangaRecor
  * synopsis) is empty/null -- there's no source to pull it from. `title` falls back to the
  * filename (minus `.md`) when the note has no title field at all.
  */
-export function buildMangaLocal(prev: Record<string, string>, filename: string): MangaRecord {
-	const title = stripQuotes(prev['title']) || filename.replace(/\.md$/, '');
+export function buildMangaLocal(prev: Record<string, string>, filename: string, prevRich?: RichFrontmatter, body = ''): MangaRecord {
+	const rich = richOf(prev, prevRich);
+	const p = prevMangaMeta(rich, body);
+	const title = orStr(p.title, filename.replace(/\.md$/, ''));
 	const { rating, ratingStars } = deriveRating(prev);
 	const readStatus = deriveReadStatus(prev);
 	const lastReadChapter = stripQuotes(prev['last_read_chapter']);
 	const rss = stripNullSentinel(stripQuotes(prev['rss']));
 	const mangadexId = stripQuotes(prev['mangadex_id']);
-	const malId = stripQuotes(prev['mal_id']);
-	const anilistId = stripQuotes(prev['anilist_id']);
+	// stock MAL-sourced notes keep their MAL id in `id`; any other source's id (e.g. a Comic Vine
+	// `4050-N`) is NOT a MAL id and is never mapped
+	const legacyId = richStr(rich, 'id');
+	const legacyMalId = richStr(rich, 'dataSource') === 'MALAPIManga' && /^\d+$/.test(legacyId) ? legacyId : '';
+	const malId = orStr(richStr(rich, 'mal_id'), legacyMalId);
+	const anilistId = richStr(rich, 'anilist_id');
 
 	return {
 		title,
-		engName: '',
+		engName: p.engName,
 		readStatus,
 		rating,
 		ratingStars,
 		lastReadChapter,
 		latestChapter: parseNumOrNull(prev['latest_chapter']),
 		lastChapterDate: stripNullSentinel(stripQuotes(prev['last_chapter_date'])),
-		chapters: null,
-		volumes: null,
-		status: '',
-		authors: [],
-		genre: [],
-		score: null,
-		publishedFrom: null,
-		publishedTo: null,
+		chapters: p.chapters,
+		volumes: p.volumes,
+		status: p.status,
+		authors: p.authors,
+		genre: p.genre,
+		score: p.score,
+		publishedFrom: p.publishedFrom,
+		publishedTo: p.publishedTo,
 		malId,
 		anilistId,
 		mangadexId,
 		rss,
-		poster: null,
-		url: malId ? `https://myanimelist.net/manga/${malId}` : '',
-		synopsis: '',
+		poster: p.poster,
+		url: orStr(p.url, malId ? `https://myanimelist.net/manga/${malId}` : ''),
+		synopsis: p.synopsis,
 	};
 }
 
@@ -232,10 +293,10 @@ function aniListStoryAuthors(media: any): string[] {
  * whatever mal_id the note already carried -- AniList entries without a MAL counterpart (e.g.
  * webtoons) must not clobber a manually-set mal_id.
  */
-export function buildMangaFromAniList(media: any, prev: Record<string, string>): MangaRecord {
-	const romaji: string = media.title?.romaji ?? '';
-	const english: string = media.title?.english ?? '';
-	const engName = english && english !== romaji ? english : '';
+export function buildMangaFromAniList(media: any, prev: Record<string, string>, prevRich?: RichFrontmatter, body = ''): MangaRecord {
+	const p = prevMangaMeta(richOf(prev, prevRich), body);
+	const romaji = orStr(media.title?.romaji, p.title);
+	const engName = deriveEngName(media.title?.english, romaji, p.engName);
 
 	const { rating, ratingStars } = deriveRating(prev);
 	const readStatus = deriveReadStatus(prev);
@@ -259,23 +320,23 @@ export function buildMangaFromAniList(media: any, prev: Record<string, string>):
 		lastReadChapter,
 		latestChapter: parseNumOrNull(prev['latest_chapter']),
 		lastChapterDate: stripNullSentinel(stripQuotes(prev['last_chapter_date'])),
-		chapters: media.chapters ?? null,
-		volumes: media.volumes ?? null,
-		status: ANILIST_STATUS_MAP[media.status as string] ?? '',
-		authors,
-		genre: (media.genres ?? []).filter(Boolean),
-		score,
-		publishedFrom: aniListDate(media.startDate),
-		publishedTo: aniListDate(media.endDate),
+		chapters: media.chapters ?? p.chapters,
+		volumes: media.volumes ?? p.volumes,
+		status: orStr(ANILIST_STATUS_MAP[media.status as string], p.status),
+		authors: listOr(authors, p.authors),
+		genre: listOr(media.genres, p.genre),
+		score: score ?? p.score,
+		publishedFrom: aniListDate(media.startDate) ?? p.publishedFrom,
+		publishedTo: aniListDate(media.endDate) ?? p.publishedTo,
 		malId,
 		anilistId,
 		mangadexId,
 		rss,
-		poster: media.coverImage?.large ?? null,
+		poster: orStrNull(media.coverImage?.large, p.poster),
 		// existing url convention = MAL page; only fall back to AniList's own page when the note
 		// (still) has no mal_id at all -- e.g. AniList-only webtoons with no MAL counterpart
-		url: malId ? `https://myanimelist.net/manga/${malId}` : (media.siteUrl ?? ''),
-		synopsis: stripAniListHtml(media.description),
+		url: malId ? `https://myanimelist.net/manga/${malId}` : orStr(media.siteUrl, p.url),
+		synopsis: orStr(stripAniListHtml(media.description), p.synopsis),
 	};
 }
 
@@ -583,7 +644,7 @@ export const mangaSpec: MediaTypeSpec = {
 			const media = anilistId
 				? await fetchAniListMedia(deps, ANILIST_BY_ID_QUERY, { id: Number(anilistId) })
 				: await fetchAniListMedia(deps, ANILIST_BY_IDMAL_QUERY, { id: Number(malId) });
-			record = buildMangaFromAniList(media, fm);
+			record = buildMangaFromAniList(media, fm, ctx.rich, ctx.body);
 		} catch (e) {
 			if (e instanceof TmdbRateLimitError) throw e;
 			deps.log(`manga anilist fetch failed (${anilistId ? `anilist_id ${anilistId}` : `mal_id ${malId}`}): ${String(e)}`);
@@ -599,7 +660,7 @@ export const mangaSpec: MediaTypeSpec = {
 				return null;
 			}
 			if (!jikanData) return null;
-			record = buildManga(jikanData, fm);
+			record = buildManga(jikanData, fm, ctx.rich, ctx.body);
 		}
 
 		const prevStatus = stripQuotes(fm['status']);
@@ -640,7 +701,7 @@ export const mangaSpec: MediaTypeSpec = {
 	},
 
 	convertLocal(ctx: LibraryNoteCtx): string {
-		const record = buildMangaLocal(ctx.frontmatter, ctx.filename);
+		const record = buildMangaLocal(ctx.frontmatter, ctx.filename, ctx.rich, ctx.body);
 		return renderManga(record, extractMyNotes(ctx.body), extractCustomSections(ctx.body));
 	},
 };

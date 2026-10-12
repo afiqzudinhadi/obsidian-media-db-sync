@@ -1,7 +1,8 @@
 import type { LibraryNoteCtx, MediaTypeSpec, ResolveOutcome, SpecDeps } from 'packages/obsidian/src/library/types';
+import type { RichFrontmatter } from 'packages/obsidian/src/watchlist/parse';
 import { stripQuotes, extractMyNotes, extractCustomSections, type CustomSection } from 'packages/obsidian/src/watchlist/parse';
 import { yamlList, yamlScalar, quotedOrNull } from 'packages/obsidian/src/watchlist/yaml';
-import { deriveReadStatus, deriveRating, parseNumOrNull } from 'packages/obsidian/src/library/convert';
+import { deriveReadStatus, deriveRating, parseNumOrNull, richOf, richStr, richList, richNum, listOr, orStr, orStrNull, priorSynopsis } from 'packages/obsidian/src/library/convert';
 
 const COMICVINE_BASE = 'https://comicvine.gamespot.com/api';
 
@@ -33,6 +34,41 @@ function deriveStatus(prev: Record<string, string>): string {
 	return stripQuotes(prev['status']) || 'Ongoing';
 }
 
+const SYNOPSIS_FACTS = ['Publisher', 'Creators'];
+
+/** Every API-derived field the note already carries (canonical key first, stock Media DB key second). */
+interface PrevComicMeta {
+	title: string;
+	issues: number | null;
+	publisher: string;
+	people: string[];
+	startYear: string;
+	comicvineId: string;
+	poster: string | null;
+	url: string;
+	description: string;
+}
+
+function prevComicMeta(rich: RichFrontmatter, body: string): PrevComicMeta {
+	const url = richStr(rich, 'url');
+	// stock Comic Vine notes keep the volume id as `id: 4050-N`; only trust it when the note
+	// actually came from Comic Vine
+	const fromComicVine = richStr(rich, 'dataSource') === 'ComicVineAPI' ? true : url.includes('comicvine');
+	const legacyId = /^4050-(\d+)$/.exec(richStr(rich, 'id'));
+	const startYear = richStr(rich, 'start_year', 'publishedFrom', 'year');
+	return {
+		title: richStr(rich, 'title'),
+		issues: richNum(rich, 'issues', 'chapters'),
+		publisher: richStr(rich, 'publisher', 'publishers'),
+		people: richList(rich, 'people', 'authors'),
+		startYear: /^\d{4}/.test(startYear) ? startYear.slice(0, 4) : startYear,
+		comicvineId: orStr(richStr(rich, 'comicvine_id'), fromComicVine && legacyId ? legacyId[1] : ''),
+		poster: orStrNull(richStr(rich, 'poster', 'image')),
+		url,
+		description: priorSynopsis(rich, body, SYNOPSIS_FACTS),
+	};
+}
+
 function decodeEntities(raw: string): string {
 	return raw
 		.replace(/&lt;/g, '<')
@@ -53,7 +89,11 @@ export function htmlToPlainText(html: string): string {
 	const paraMatches = html.match(/<p[^>]*>([\s\S]*?)<\/p>/gi);
 	const blocks = paraMatches && paraMatches.length ? paraMatches : [html];
 	const paragraphs = blocks
-		.map(b => decodeEntities(b.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
+		.map(b =>
+			decodeEntities(b.replace(/<[^>]+>/g, ' '))
+				.replace(/\s+/g, ' ')
+				.trim(),
+		)
 		.filter(Boolean);
 	return paragraphs.slice(0, 2).join('\n\n');
 }
@@ -66,12 +106,13 @@ export function htmlToPlainText(html: string): string {
  * new last_issue.issue_number supersedes it (and whether that flips read_status). Everything
  * else is freshly derived from the Comic Vine response on every call.
  */
-export function buildComic(cv: any, prev: Record<string, string>): ComicRecord {
-	const title: string = cv.name ?? '';
+export function buildComic(cv: any, prev: Record<string, string>, prevRich?: RichFrontmatter, body = ''): ComicRecord {
+	const p = prevComicMeta(richOf(prev, prevRich), body);
+	const title = orStr(cv.name, p.title);
 	const { rating, ratingStars } = deriveRating(prev);
 	const readStatus = deriveReadStatus(prev);
 	const lastReadIssue = stripQuotes(prev['last_read_issue']);
-	const comicvineId = cv.id != null ? String(cv.id) : stripQuotes(prev['comicvine_id']);
+	const comicvineId = cv.id != null ? String(cv.id) : p.comicvineId;
 
 	return {
 		title,
@@ -80,15 +121,15 @@ export function buildComic(cv: any, prev: Record<string, string>): ComicRecord {
 		ratingStars,
 		lastReadIssue,
 		latestIssue: parseNumOrNull(prev['latest_issue']),
-		issues: typeof cv.count_of_issues === 'number' ? cv.count_of_issues : null,
+		issues: typeof cv.count_of_issues === 'number' ? cv.count_of_issues : p.issues,
 		status: deriveStatus(prev),
-		publisher: cv.publisher?.name ?? '',
-		people: Array.isArray(cv.people) ? cv.people.map((p: any) => p.name).filter(Boolean) : [],
-		startYear: cv.start_year != null ? String(cv.start_year) : '',
+		publisher: orStr(cv.publisher?.name, p.publisher),
+		people: listOr(Array.isArray(cv.people) ? cv.people.map((x: any) => x.name) : [], p.people),
+		startYear: orStr(cv.start_year != null ? String(cv.start_year) : '', p.startYear),
 		comicvineId,
-		poster: cv.image?.original_url ?? null,
-		url: cv.site_detail_url ?? '',
-		description: htmlToPlainText(cv.description ?? ''),
+		poster: orStrNull(cv.image?.original_url, p.poster),
+		url: orStr(cv.site_detail_url, p.url),
+		description: orStr(htmlToPlainText(cv.description ?? ''), p.description),
 	};
 }
 
@@ -101,12 +142,12 @@ export function buildComic(cv: any, prev: Record<string, string>): ComicRecord {
  * Comic Vine url, description) is empty/null. `title` falls back to the filename (minus `.md`)
  * when the note has no title field at all.
  */
-export function buildComicLocal(prev: Record<string, string>, filename: string): ComicRecord {
-	const title = stripQuotes(prev['title']) || filename.replace(/\.md$/, '');
+export function buildComicLocal(prev: Record<string, string>, filename: string, prevRich?: RichFrontmatter, body = ''): ComicRecord {
+	const p = prevComicMeta(richOf(prev, prevRich), body);
+	const title = orStr(p.title, filename.replace(/\.md$/, ''));
 	const { rating, ratingStars } = deriveRating(prev);
 	const readStatus = deriveReadStatus(prev);
 	const lastReadIssue = stripQuotes(prev['last_read_issue']);
-	const comicvineId = stripQuotes(prev['comicvine_id']);
 
 	return {
 		title,
@@ -115,15 +156,15 @@ export function buildComicLocal(prev: Record<string, string>, filename: string):
 		ratingStars,
 		lastReadIssue,
 		latestIssue: parseNumOrNull(prev['latest_issue']),
-		issues: null,
+		issues: p.issues,
 		status: deriveStatus(prev),
-		publisher: '',
-		people: [],
-		startYear: '',
-		comicvineId,
-		poster: null,
-		url: '',
-		description: '',
+		publisher: p.publisher,
+		people: p.people,
+		startYear: p.startYear,
+		comicvineId: p.comicvineId,
+		poster: p.poster,
+		url: p.url,
+		description: p.description,
 	};
 }
 
@@ -304,7 +345,7 @@ export const comicSpec: MediaTypeSpec = {
 			return null;
 		}
 
-		const record = buildComic(result, fm);
+		const record = buildComic(result, fm, ctx.rich, ctx.body);
 		const prevLatestIssue = parseNumOrNull(fm['latest_issue']);
 		const rawIssueNumber = result.last_issue?.issue_number;
 		const candidate = rawIssueNumber != null ? parseFloat(String(rawIssueNumber)) : NaN;
@@ -333,7 +374,7 @@ export const comicSpec: MediaTypeSpec = {
 	},
 
 	convertLocal(ctx: LibraryNoteCtx): string {
-		const record = buildComicLocal(ctx.frontmatter, ctx.filename);
+		const record = buildComicLocal(ctx.frontmatter, ctx.filename, ctx.rich, ctx.body);
 		return renderComic(record, extractMyNotes(ctx.body), extractCustomSections(ctx.body));
 	},
 };

@@ -128,6 +128,7 @@ describe('renderBook golden', () => {
 		isbn: '9780451524935',
 		poster: 'https://covers.openlibrary.org/b/id/12919016-L.jpg',
 		url: 'https://openlibrary.org/works/OL1168083W',
+		synopsis: '',
 	};
 
 	test('matches canonical book fixture byte-for-byte', () => {
