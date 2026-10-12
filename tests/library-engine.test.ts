@@ -163,6 +163,19 @@ describe('libraryFolderSync: local conversion (no-id notes)', () => {
 		expect(logs.some(l => l.includes('no_resolve flag set, skipping sync: A.md'))).toBe(true);
 	});
 
+	test('no_resolve flag survives local conversion (spec render drops it) and second pass is a no-op', async () => {
+		const { spec } = makeFakeSpec();
+		const flagged = NO_ID_NOTE.replace('fake_id: ', 'fake_id: \nno_resolve: true');
+		const { deps, writes } = makeDeps([{ path: 'A.md', content: flagged }]);
+		await libraryFolderSync(spec, deps, {});
+		expect(writes.length).toBe(1);
+		expect(writes[0].content).toContain('no_resolve: true');
+		const { deps: deps2, writes: writes2 } = makeDeps([{ path: 'A.md', content: writes[0].content }]);
+		const report2 = await libraryFolderSync(spec, deps2, {});
+		expect(report2.convertedLocal).toBe(0);
+		expect(writes2.length).toBe(0);
+	});
+
 	test('dryRun: convertedLocal counted but no writeNote call', async () => {
 		const { spec } = makeFakeSpec({ convertLocal: () => 'CONVERTED' });
 		const { deps, writes } = makeDeps([{ path: 'A.md', content: NO_ID_NOTE }]);

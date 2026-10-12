@@ -75,7 +75,12 @@ export async function libraryFolderSync(spec: MediaTypeSpec, deps: LibraryEngine
 				// network. One-time in practice: re-parsing the converted note yields byte-identical
 				// output next pass, so diff-on-write means it's never rewritten (or re-counted) again.
 				const localCtx: LibraryNoteCtx = { frontmatter, body, filename, rich: parseFrontmatterRich(content) };
-				const converted = spec.convertLocal(localCtx);
+				// spec renderers own a fixed key set and don't know `no_resolve` -- re-apply it so the
+				// user's "Never resolve" choice survives conversion (else resolve re-prompts forever)
+				let converted = spec.convertLocal(localCtx);
+				if (hasNoResolveFlag(frontmatter) && !hasNoResolveFlag(parseNote(converted).frontmatter)) {
+					converted = patchFrontmatter(converted, { no_resolve: 'true' }, { defaultType: spec.itemType });
+				}
 				if (converted !== content) {
 					report.convertedLocal++;
 					if (!opts.dryRun) await deps.writeNote(note.path, converted);
