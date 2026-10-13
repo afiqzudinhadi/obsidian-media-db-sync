@@ -5,6 +5,10 @@ import type { MDBError } from 'packages/obsidian/src/utils/MDBError';
 import { MDBErrorKind, toMdbError } from 'packages/obsidian/src/utils/MDBError';
 import type { Result } from 'packages/obsidian/src/utils/result';
 import { err, ok } from 'packages/obsidian/src/utils/result';
+import { withTimeout } from 'packages/obsidian/src/utils/Utils';
+
+/** Per-API ceiling for one search/detail call (may span several HTTP requests). */
+export const API_CALL_TIMEOUT_MS = 20_000;
 
 export interface ApiQueryOk {
 	items: MediaTypeModel[];
@@ -13,9 +17,28 @@ export interface ApiQueryOk {
 
 export class APIManager {
 	apis: APIModel[];
+	timeoutMs: number;
 
-	constructor() {
+	constructor(timeoutMs: number = API_CALL_TIMEOUT_MS) {
 		this.apis = [];
+		this.timeoutMs = timeoutMs;
+	}
+
+	/** Runs one API call with a ceiling; a hang or throw becomes an err() naming the API. */
+	private async guarded<T>(apiName: string, call: () => Promise<Result<T, MDBError>>): Promise<Result<T, MDBError>> {
+		try {
+			return await withTimeout(call(), this.timeoutMs, apiName);
+		} catch (e) {
+			const timedOut = e instanceof Error && e.message.includes('timed out');
+			return err(
+				toMdbError(e, {
+					kind: MDBErrorKind.Network,
+					message: `${apiName}: ${e instanceof Error ? e.message : String(e)}`,
+					userMessage: timedOut ? `${apiName} did not respond, skipped.` : `${apiName} failed, skipped.`,
+					context: { apiName },
+				}),
+			);
+		}
 	}
 
 	/**
@@ -28,7 +51,7 @@ export class APIManager {
 		Logger.debug(`MDB | api manager queried with "${query}"`);
 
 		const apis = this.apis.filter(api => apisToQuery.includes(api.apiName));
-		const results = await Promise.all(apis.map(api => api.searchByTitle(query)));
+		const results = await Promise.all(apis.map(api => this.guarded(api.apiName, () => api.searchByTitle(query))));
 
 		const items: MediaTypeModel[] = [];
 		const warnings: MDBError[] = [];
@@ -77,7 +100,7 @@ export class APIManager {
 	async queryDetailedInfoById(id: string, apiName: string): Promise<Result<MediaTypeModel | undefined, MDBError>> {
 		for (const api of this.apis) {
 			if (api.apiName === apiName) {
-				const result = await api.getById(id);
+				const result = await this.guarded(api.apiName, () => api.getById(id));
 
 				if (!result.ok) {
 					Logger.warn(result.error);

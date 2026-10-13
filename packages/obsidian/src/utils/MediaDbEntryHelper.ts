@@ -37,6 +37,14 @@ export class MediaDbEntryHelper {
 		return undefined;
 	}
 
+	/** Tell the user which APIs were skipped (timeout/failure) so a partial result list isn't silent. */
+	private noticeSkippedApis(warnings: MDBError[] | undefined): void {
+		const names = (warnings ?? []).filter(w => w.kind === MDBErrorKind.Network).map(w => String(w.context?.apiName ?? 'An API'));
+		if (names.length > 0) {
+			new Notice(`MDB | ${names.join(', ')} did not respond, showing results from the rest.`);
+		}
+	}
+
 	private async runModalQuery<TData, TResult>(session: ModalSession<TData, ModalLifecycle>, query: () => Promise<TResult>): Promise<TResult | undefined> {
 		return this.getModalData(await this.plugin.modalHelper.runModalTask(session, query, { kind: MDBErrorKind.Api, message: 'API query failed' }));
 	}
@@ -58,6 +66,7 @@ export class MediaDbEntryHelper {
 			return;
 		}
 
+		this.noticeSkippedApis(apiSearchResults.value.warnings);
 		if (!apiSearchResults.value.items || apiSearchResults.value.items.length === 0) {
 			this.reportMdbError({ kind: MDBErrorKind.Validation, message: 'No results found.', userMessage: 'No results found.' });
 			return;
@@ -100,6 +109,7 @@ export class MediaDbEntryHelper {
 			return;
 		}
 
+		this.noticeSkippedApis(apiSearchResults.value.warnings);
 		if (!apiSearchResults.value.items || apiSearchResults.value.items.length === 0) {
 			this.reportMdbError({ kind: MDBErrorKind.Validation, message: 'No results found.', userMessage: 'No results found.' });
 			return;
@@ -165,6 +175,7 @@ export class MediaDbEntryHelper {
 			return;
 		}
 
+		this.noticeSkippedApis(apiSearchResults.value.warnings);
 		if (!apiSearchResults.value.items || apiSearchResults.value.items.length === 0) {
 			this.reportMdbError({ kind: MDBErrorKind.Validation, message: 'No results found.', userMessage: 'No results found.' });
 			return;

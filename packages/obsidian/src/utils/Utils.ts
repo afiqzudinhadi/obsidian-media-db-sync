@@ -277,6 +277,21 @@ export function isTruthy<T>(value: T): value is Exclude<T, false | 0 | '' | null
 	return Boolean(value);
 }
 
+/** Default per-request ceiling. A dead API (e.g. Jikan down) otherwise hangs the search modal forever. */
+export const API_TIMEOUT_MS = 15_000;
+
+/**
+ * Rejects with `<label> timed out after <ms>ms` if `promise` does not settle in time.
+ * The underlying request is not aborted (requestUrl has no abort), only abandoned.
+ */
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+	});
+	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Wraps Obsidians `requestUrl` in a fetch like API.
  */
@@ -291,13 +306,17 @@ export async function obsidianFetch(input: Request): Promise<Response> {
 	// undefined and existing GET-only call sites are unaffected.
 	const rawBody = await input.text();
 
-	const res = await requestUrl({
-		url: input.url,
-		method: input.method,
-		headers: obs_headers,
-		body: rawBody || undefined,
-		throw: false, // Do not throw on error, handle it manually
-	});
+	const res = await withTimeout(
+		requestUrl({
+			url: input.url,
+			method: input.method,
+			headers: obs_headers,
+			body: rawBody || undefined,
+			throw: false, // Do not throw on error, handle it manually
+		}),
+		API_TIMEOUT_MS,
+		`Request to ${new URL(input.url).host}`,
+	);
 
 	const responseHeaders: Headers = new Headers();
 	for (const [key, value] of Object.entries(res.headers)) {
