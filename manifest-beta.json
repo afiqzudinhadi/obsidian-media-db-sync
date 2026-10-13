@@ -1,7 +1,7 @@
 {
 	"id": "media-db-sync",
 	"name": "Media DB Sync",
-	"version": "0.1.0-beta.3",
+	"version": "0.1.0-beta.4",
 	"minAppVersion": "1.12.0",
 	"description": "Media library with automatic metadata enrichment, periodic sync, and watch-status automation. Fork of Media DB by Moritz Jung.",
 	"author": "Afiq Zudin Hadi",
