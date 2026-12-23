@@ -115,6 +115,23 @@ describe('libraryFolderSync: tiering', () => {
 		expect(report.skippedStatic).toBe(0);
 		expect(syncCalls.length).toBe(1);
 	});
+
+	test('stock skeleton type (comicManga) with id + inactive status, non-full -> isActive check bypassed, sync called', async () => {
+		const { spec, syncCalls } = makeFakeSpec({ isActive: () => false });
+		const stockNote = DONE_NOTE.replace('type: fake_item', 'type: comicManga').replace('status: Done', 'status: Ongoing');
+		const { deps } = makeDeps([{ path: 'A.md', content: stockNote }]);
+		const report = await libraryFolderSync(spec, deps, {});
+		expect(report.skippedStatic).toBe(0);
+		expect(syncCalls.length).toBe(1);
+	});
+
+	test('canonical fake_item (not stock) with inactive status, non-full -> still skipped (no regression)', async () => {
+		const { spec, syncCalls } = makeFakeSpec({ isActive: () => false });
+		const { deps } = makeDeps([{ path: 'A.md', content: DONE_NOTE }]);
+		const report = await libraryFolderSync(spec, deps, {});
+		expect(report.skippedStatic).toBe(1);
+		expect(syncCalls.length).toBe(0);
+	});
 });
 
 describe('libraryFolderSync: local conversion (no-id notes)', () => {

@@ -88,7 +88,8 @@ export async function libraryFolderSync(spec: MediaTypeSpec, deps: LibraryEngine
 				}
 				continue;
 			}
-			if (!opts.full && !spec.isActive(frontmatter)) {
+			const isStockSkeleton = STOCK_SKELETON_TYPES.has(stripQuotes(frontmatter['type']));
+			if (!opts.full && !isStockSkeleton && !spec.isActive(frontmatter)) {
 				report.skippedStatic++;
 				continue;
 			}
