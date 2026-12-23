@@ -31,4 +31,11 @@ describe('patchFrontmatter', () => {
 		const out = patchFrontmatter(content, { mal_id: '5', mangadex_id: 'abc' });
 		expect(out).toContain('mal_id: 5\nmangadex_id: abc');
 	});
+
+	test('existing (blank) key is replaced in place, never duplicated', () => {
+		// a duplicate blank key after the inserted one wins on parse -> resolved id silently lost
+		const content = '---\ntype: manga_item\ntitle: Ajin\nmal_id: \nanilist_id: \nrss: null\n---\n\nbody';
+		const out = patchFrontmatter(content, { anilist_id: '79865', mal_id: '49865', mangadex_id: 'abc' });
+		expect(out).toBe('---\ntype: manga_item\nmangadex_id: abc\ntitle: Ajin\nmal_id: 49865\nanilist_id: 79865\nrss: null\n---\n\nbody');
+	});
 });
