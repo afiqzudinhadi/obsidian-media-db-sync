@@ -22,6 +22,7 @@ mangadex_id: abc-123
 rss: "https://example.com/csm-feed.xml"
 poster: "https://cdn.myanimelist.net/images/manga/3/216464l.jpg"
 url: "https://myanimelist.net/manga/116778/Chainsaw_Man"
+read_url: "https://mangadex.org/title/csm"
 tags: [mangas, manga]
 ---
 
@@ -41,6 +42,7 @@ Denji has been robbed of a normal life ever since his Chainsaw Devil, Pochita, m
 **Authors:** Fujimoto, Tatsuki
 
 ## Links
+- [Read here](https://mangadex.org/title/csm)
 - [MAL page](https://myanimelist.net/manga/116778/Chainsaw_Man)
 - [RSS feed](https://example.com/csm-feed.xml)
 

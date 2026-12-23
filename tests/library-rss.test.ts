@@ -111,6 +111,30 @@ describe('extractChapterNumber', () => {
 	test('numberless title → null', () => {
 		expect(extractChapterNumber('Chainsaw Man - Extra Announcement')).toBeNull();
 	});
+	test('"Dandadan c.256" (MangaUpdates) → 256', () => {
+		expect(extractChapterNumber('Dandadan c.256')).toBe(256);
+	});
+	test('"v.18 c.150" (volume + chapter) → 150', () => {
+		expect(extractChapterNumber('v.18 c.150')).toBe(150);
+	});
+	test('"c.120-125" (range) → 125 (end number)', () => {
+		expect(extractChapterNumber('c.120-125')).toBe(125);
+	});
+	test('"c.45.5" (decimal) → 45.5', () => {
+		expect(extractChapterNumber('c.45.5')).toBe(45.5);
+	});
+	test('"Etc.5" does NOT match c. inside a word', () => {
+		expect(extractChapterNumber('Etc.5')).toBeNull();
+	});
+	test('"Rich 2 c.15" (series name has a number) → 15', () => {
+		expect(extractChapterNumber('Rich 2 c.15')).toBe(15);
+	});
+	test('"Witch 3 c.40" (series name has a number) → 40', () => {
+		expect(extractChapterNumber('Witch 3 c.40')).toBe(40);
+	});
+	test('"Watch 10 v.2 c.5-7" (series name has a number, range) → 7', () => {
+		expect(extractChapterNumber('Watch 10 v.2 c.5-7')).toBe(7);
+	});
 });
 
 describe('latestChapter', () => {

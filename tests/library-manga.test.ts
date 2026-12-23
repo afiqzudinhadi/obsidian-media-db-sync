@@ -56,6 +56,12 @@ const RSS_215 = `<?xml version="1.0"?>
 <item><title>Chainsaw Man Chapter 214</title><pubDate>Thu, 30 Jul 2026 12:00:00 GMT</pubDate><guid>214</guid></item>
 </channel></rss>`;
 
+// MangaUpdates release feed: no <pubDate> at all.
+const RSS_MU_NO_DATE_256 = `<?xml version="1.0"?>
+<rss version="2.0"><channel>
+<item><title>Dandadan c.256</title><guid>256</guid></item>
+</channel></rss>`;
+
 describe('buildManga field mapping', () => {
 	const r = buildManga(JIKAN_DATA, EMPTY_PREV);
 	test('core fields', () => {
@@ -173,6 +179,7 @@ describe('renderManga golden', () => {
 		rss: 'https://example.com/csm-feed.xml',
 		poster: 'https://cdn.myanimelist.net/images/manga/3/216464l.jpg',
 		url: 'https://myanimelist.net/manga/116778/Chainsaw_Man',
+		readUrl: 'https://mangadex.org/title/csm',
 		synopsis: 'Denji has been robbed of a normal life ever since his Chainsaw Devil, Pochita, merged with him.',
 	};
 
@@ -218,6 +225,89 @@ describe('renderManga golden', () => {
 	test('Progress denominator falls back to ? when both null', () => {
 		const r = { ...RECORD, latestChapter: null, chapters: null };
 		expect(renderManga(r, '')).toContain('**Progress:** ch. 210 / ?');
+	});
+
+	test('readUrl empty -> no "Read here" link, MAL page link still present', () => {
+		const r = { ...RECORD, readUrl: '' };
+		const out = renderManga(r, '');
+		expect(out).not.toContain('Read here');
+		expect(out).toContain('read_url: null');
+		expect(out).toContain('- [MAL page]');
+	});
+});
+
+describe('readUrl: user-managed field preservation + seeding', () => {
+	test('buildManga: read_url preserved from prev verbatim', () => {
+		const r = buildManga(JIKAN_DATA, { read_url: 'https://mangadex.org/title/csm' });
+		expect(r.readUrl).toBe('https://mangadex.org/title/csm');
+	});
+	test('buildManga: read_url literal "null" sentinel stripped to empty', () => {
+		const r = buildManga(JIKAN_DATA, { read_url: 'null' });
+		expect(r.readUrl).toBe('');
+	});
+	test('buildManga: no read_url, prev url is reading site (not MAL/AniList/ComicVine) -> seeded from url', () => {
+		const r = buildManga(JIKAN_DATA, { url: 'https://scanlator.example/csm' });
+		expect(r.readUrl).toBe('https://scanlator.example/csm');
+	});
+	test('buildManga: no read_url, prev url is MangaDex -> seeded (MangaDex counts as reading site)', () => {
+		const r = buildManga(JIKAN_DATA, { url: 'https://mangadex.org/title/csm' });
+		expect(r.readUrl).toBe('https://mangadex.org/title/csm');
+	});
+	test('buildManga: no read_url, prev url is MAL -> NOT seeded', () => {
+		const r = buildManga(JIKAN_DATA, { url: 'https://myanimelist.net/manga/116778/Chainsaw_Man' });
+		expect(r.readUrl).toBe('');
+	});
+	test('buildManga: no read_url, prev url is AniList -> NOT seeded', () => {
+		const r = buildManga(JIKAN_DATA, { url: 'https://anilist.co/manga/105778' });
+		expect(r.readUrl).toBe('');
+	});
+	test('buildManga: no read_url, prev url is Comic Vine -> NOT seeded', () => {
+		const r = buildManga(JIKAN_DATA, { url: 'https://comicvine.gamespot.com/chainsaw-man/4050-123456/' });
+		expect(r.readUrl).toBe('');
+	});
+
+	test('buildMangaFromAniList: read_url preserved from prev verbatim', () => {
+		const r = buildMangaFromAniList(ANILIST_MEDIA, { read_url: 'https://mangadex.org/title/csm' });
+		expect(r.readUrl).toBe('https://mangadex.org/title/csm');
+	});
+	test('buildMangaFromAniList: no read_url, prev url is reading site -> seeded', () => {
+		const r = buildMangaFromAniList(ANILIST_MEDIA, { url: 'https://scanlator.example/csm' });
+		expect(r.readUrl).toBe('https://scanlator.example/csm');
+	});
+	test('buildMangaFromAniList: no read_url, prev url is MAL -> NOT seeded', () => {
+		const r = buildMangaFromAniList(ANILIST_MEDIA, { url: 'https://myanimelist.net/manga/116778/Chainsaw_Man' });
+		expect(r.readUrl).toBe('');
+	});
+
+	test('buildMangaLocal: read_url preserved from prev verbatim', () => {
+		const r = buildMangaLocal({ read_url: 'https://mangadex.org/title/csm' }, 'X.md');
+		expect(r.readUrl).toBe('https://mangadex.org/title/csm');
+	});
+	test('buildMangaLocal: no read_url, prev url is reading site -> seeded (stock skeleton conversion case)', () => {
+		const r = buildMangaLocal({ url: 'https://scanlator.example/csm' }, 'X.md');
+		expect(r.readUrl).toBe('https://scanlator.example/csm');
+	});
+	test('buildMangaLocal: no read_url, prev url is MAL -> NOT seeded', () => {
+		const r = buildMangaLocal({ url: 'https://myanimelist.net/manga/116778/Chainsaw_Man' }, 'X.md');
+		expect(r.readUrl).toBe('');
+	});
+	test('buildMangaLocal: no read_url, prev url is MangaUpdates series page -> NOT seeded', () => {
+		const r = buildMangaLocal({ url: 'https://www.mangaupdates.com/series/abc/x' }, 'X.md');
+		expect(r.readUrl).toBe('');
+	});
+
+	test('idempotent: render -> parse -> render is byte-identical', () => {
+		const record = buildMangaLocal({ title: 'X', url: 'https://mangadex.org/title/csm' }, 'X.md');
+		const rendered = renderManga(record, '');
+		const fmMatch = /^---\n([\s\S]*?)\n---([\s\S]*)$/.exec(rendered)!;
+		const fm: Record<string, string> = {};
+		for (const line of fmMatch[1].split('\n')) {
+			const m = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(line);
+			if (m) fm[m[1]] = m[2].trim();
+		}
+		const r2 = buildMangaLocal(fm, 'X.md');
+		const rerendered = renderManga(r2, '');
+		expect(rerendered).toBe(rendered);
 	});
 });
 
@@ -410,6 +500,34 @@ describe('mangaSpec.sync — chapter source priority', () => {
 		expect(result!.flipped).toBe(false);
 		expect(result!.content).toContain('latest_chapter: 213');
 		expect(result!.content).toContain('mal_id: 116778');
+	});
+});
+
+describe('mangaSpec.sync — MangaUpdates-style feed with no dates (T3)', () => {
+	test('chapter increases, feed item has no date -> last_chapter_date set to injected today', async () => {
+		const deps = makeDeps({
+			http: async () => jikanFixture,
+			httpText: async () => RSS_MU_NO_DATE_256,
+			now: () => new Date('2026-09-01T00:00:00Z'),
+		});
+		const fm = { mal_id: '116778', rss: 'https://x.y/mu-feed.xml', read_status: 'Read', latest_chapter: '255', last_chapter_date: '2026-07-16' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result!.flipped).toBe(true);
+		expect(result!.content).toContain('latest_chapter: 256');
+		expect(result!.content).toContain('last_chapter_date: 2026-09-01');
+	});
+
+	test('no chapter increase, feed item has no date -> last_chapter_date unchanged', async () => {
+		const deps = makeDeps({
+			http: async () => jikanFixture,
+			httpText: async () => RSS_MU_NO_DATE_256,
+			now: () => new Date('2026-09-01T00:00:00Z'),
+		});
+		const fm = { mal_id: '116778', rss: 'https://x.y/mu-feed.xml', read_status: 'Read', latest_chapter: '256', last_chapter_date: '2026-07-16' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result!.flipped).toBe(false);
+		expect(result!.content).toContain('latest_chapter: 256');
+		expect(result!.content).toContain('last_chapter_date: 2026-07-16');
 	});
 });
 
@@ -994,8 +1112,8 @@ describe('mangaSpec.sync — AniList primary enrich', () => {
 	test('anilist_id present -> fetches Media(id:...), builds AniList record', async () => {
 		let captured: any = null;
 		const deps = makeDeps({
-			httpPostJson: async (url: string, body: unknown) => {
-				captured = body;
+			httpPostJson: async (url: string, body: any) => {
+				if (body && typeof body === 'object' && 'query' in body) captured = body;
 				return anilistFixture;
 			},
 		});
@@ -1015,8 +1133,8 @@ describe('mangaSpec.sync — AniList primary enrich', () => {
 	test('mal_id present, no anilist_id -> fetches Media(idMal:...), backfills anilist_id', async () => {
 		let captured: any = null;
 		const deps = makeDeps({
-			httpPostJson: async (url: string, body: unknown) => {
-				captured = body;
+			httpPostJson: async (url: string, body: any) => {
+				if (body && typeof body === 'object' && 'query' in body) captured = body;
 				return anilistFixture;
 			},
 		});
@@ -1087,6 +1205,122 @@ describe('mangaSpec.sync — AniList primary enrich', () => {
 		expect(result!.content).toContain('latest_chapter: 214');
 		expect(result!.content).toContain('read_status: Unread');
 		expect(deps.notifyCalls).toEqual(['«Chainsaw Man» ch. 214 out']);
+	});
+});
+
+describe('mangaSpec.sync — auto-find MangaUpdates feed when rss empty (T4)', () => {
+	function muSearchDeps(searchResponses: Record<string, any>, extra: Partial<SpecDeps> = {}) {
+		const searchCalls: string[] = [];
+		return makeDeps({
+			httpPostJson: async (url: string, body: any) => {
+				if (body && typeof body === 'object' && 'search' in body) {
+					searchCalls.push(body.search);
+					return searchResponses[body.search] ?? { results: [] };
+				}
+				return anilistFixture;
+			},
+			...extra,
+		}) as ReturnType<typeof makeDeps> & { searchCalls: string[] };
+	}
+
+	test('unique match -> rss set to series rss url + chapter fetched from that feed', async () => {
+		const deps = muSearchDeps({
+			'Chainsaw Man': { results: [{ hit_title: 'Chainsaw Man', record: { series_id: 64884662872, title: 'Chainsaw Man', type: 'Manga', year: '2018' } }] },
+		});
+		deps.httpText = async (url: string) => {
+			expect(url).toBe('https://api.mangaupdates.com/v1/series/64884662872/rss');
+			return RSS_214;
+		};
+		const fm = { anilist_id: '105778', read_status: 'Read', latest_chapter: '213', last_chapter_date: '2026-07-16' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result!.content).toContain('rss: "https://api.mangaupdates.com/v1/series/64884662872/rss"');
+		expect(result!.content).toContain('latest_chapter: 214');
+	});
+
+	test('feed auto-found this sync -> seed pass: chapter recorded, no flip/notify vs old-source baseline', async () => {
+		const deps = muSearchDeps({
+			'Chainsaw Man': { results: [{ hit_title: 'Chainsaw Man', record: { series_id: 42, title: 'Chainsaw Man', type: 'Manga', year: '2018' } }] },
+		});
+		deps.httpText = async () => `<?xml version="1.0"?>\n<rss version="2.0"><channel>\n<item><title>Chainsaw Man c.232</title></item>\n</channel></rss>`;
+		deps.now = () => new Date('2026-09-01T00:00:00Z');
+		// latest_chapter 4 = stale MangaDex value (few EN chapters hosted there)
+		const fm = { anilist_id: '105778', read_status: 'Read', latest_chapter: '4', last_chapter_date: '2026-01-01', status: 'Finished' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result!.content).toContain('latest_chapter: 232');
+		expect(result!.content).toContain('read_status: Read');
+		expect(result!.flipped).toBe(false);
+		expect(deps.notifyCalls).toEqual([]);
+	});
+
+	test('doujinshi-only candidate -> excluded, no unique match, rss stays empty', async () => {
+		const deps = muSearchDeps({
+			'Chainsaw Man': { results: [{ hit_title: 'Chainsaw Man', record: { series_id: 111, title: 'Chainsaw Man', type: 'Doujinshi', year: '2018' } }] },
+		});
+		const fm = { anilist_id: '105778', read_status: 'Read' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result!.content).toContain('rss: null');
+	});
+
+	test('two distinct series share the same title -> ambiguous, rss stays empty, logged', async () => {
+		const deps = muSearchDeps({
+			'Chainsaw Man': {
+				results: [
+					{ hit_title: 'Chainsaw Man', record: { series_id: 1, title: 'Chainsaw Man', type: 'Manga', year: '2018' } },
+					{ hit_title: 'Chainsaw Man', record: { series_id: 2, title: 'Chainsaw Man', type: 'Manga', year: '2019' } },
+				],
+			},
+		});
+		const fm = { anilist_id: '105778', read_status: 'Read' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result!.content).toContain('rss: null');
+		expect(deps.logCalls.some(m => m.toLowerCase().includes('mangaupdates') && m.includes('Chainsaw Man'))).toBe(true);
+	});
+
+	test('all non-ASCII note title vs non-ASCII hit_title of a different series -> no false match, rss stays empty', async () => {
+		const searchCalls: string[] = [];
+		const deps = makeDeps({
+			httpPostJson: async (url: string, body: any) => {
+				if (body && typeof body === 'object' && 'search' in body) {
+					searchCalls.push(body.search);
+					return { results: [{ hit_title: 'チェンソーマン', record: { series_id: 1, title: 'Chainsaw Man', type: 'Manga', year: '2018' } }] };
+				}
+				return { data: { Media: { id: 105778, title: { romaji: '呪術廻戦', english: null }, status: 'RELEASING', chapters: null, siteUrl: 'https://anilist.co/manga/105778' } } };
+			},
+		});
+		const fm = { anilist_id: '105778', read_status: 'Read' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(searchCalls).toEqual(['呪術廻戦']);
+		expect(result!.content).toContain('rss: null');
+	});
+
+	test('rss already set -> MU search never attempted', async () => {
+		const searchCalls: string[] = [];
+		const deps = makeDeps({
+			httpPostJson: async (url: string, body: any) => {
+				if (body && typeof body === 'object' && 'search' in body) searchCalls.push(body.search);
+				return anilistFixture;
+			},
+		});
+		const fm = { anilist_id: '105778', rss: 'https://x.y/already-set.xml', read_status: 'Read' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(searchCalls.length).toBe(0);
+		expect(result!.content).toContain('rss: "https://x.y/already-set.xml"');
+	});
+
+	test('MU search throws -> logged, MangaDex fallback still used for chapter data', async () => {
+		const deps = makeDeps({
+			httpPostJson: async (url: string, body: any) => {
+				if (body && typeof body === 'object' && 'search' in body) throw new Error('mu down');
+				return anilistFixture;
+			},
+			http: async (url: string) => (url.includes('mangadex.org') ? mangadexFixture : {}),
+		});
+		const fm = { anilist_id: '105778', mangadex_id: 'abc-123', read_status: 'Read', latest_chapter: '213', last_chapter_date: '2026-07-16' };
+		const result = await mangaSpec.sync(ctxFor(fm), deps);
+		expect(result).not.toBeNull();
+		expect(result!.content).toContain('rss: null');
+		expect(result!.content).toContain('latest_chapter: 214');
+		expect(deps.logCalls.some(m => m.toLowerCase().includes('mangaupdates'))).toBe(true);
 	});
 });
 

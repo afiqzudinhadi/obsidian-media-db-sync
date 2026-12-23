@@ -84,6 +84,7 @@ export interface MangaRecord {
 	rss: string;
 	poster: string | null;
 	url: string;
+	readUrl: string;
 	synopsis: string;
 }
 
@@ -100,6 +101,26 @@ function stripNullSentinel(s: string): string {
 }
 
 const SYNOPSIS_FACTS = ['Authors'];
+
+// Stock skeleton notes stored the reading site in `url`; these hosts are detail/tracker pages,
+// never where the user actually reads -- a prev `url` on one of them is never seeded as read_url.
+const NON_READING_HOSTS = new Set(['myanimelist.net', 'm.myanimelist.net', 'anilist.co', 'comicvine.gamespot.com', 'mangaupdates.com', 'kitsu.io', 'anime-planet.com']);
+
+/** User-managed field, preserved verbatim from prev; when unset, seeded once from a stock
+ * skeleton's `url` if that url wasn't a MAL/AniList/Comic Vine detail page (i.e. it was actually
+ * the reading site). MangaDex urls count as a reading site and ARE seeded. */
+function deriveReadUrl(prev: Record<string, string>, prevUrl: string): string {
+	const existing = stripNullSentinel(stripQuotes(prev['read_url']));
+	if (existing) return existing;
+	if (!prevUrl) return '';
+	let host = '';
+	try {
+		host = new URL(prevUrl).hostname.replace(/^www\./, '');
+	} catch {
+		return '';
+	}
+	return NON_READING_HOSTS.has(host) ? '' : prevUrl;
+}
 
 /** Jikan `[{ name }]` arrays (authors/genres) -> names; anything malformed -> []. */
 function namesOf(items: unknown): unknown[] {
@@ -196,6 +217,7 @@ export function buildManga(jikan: any, prev: Record<string, string>, prevRich?: 
 		rss,
 		poster: orStrNull(jikan.images?.jpg?.large_image_url, p.poster),
 		url: orStr(jikan.url, p.url),
+		readUrl: deriveReadUrl(prev, p.url),
 		synopsis: orStr(jikan.synopsis, p.synopsis),
 	};
 }
@@ -248,6 +270,7 @@ export function buildMangaLocal(prev: Record<string, string>, filename: string, 
 		rss,
 		poster: p.poster,
 		url: orStr(p.url, malId ? `https://myanimelist.net/manga/${malId}` : ''),
+		readUrl: deriveReadUrl(prev, p.url),
 		synopsis: p.synopsis,
 	};
 }
@@ -336,6 +359,7 @@ export function buildMangaFromAniList(media: any, prev: Record<string, string>, 
 		// existing url convention = MAL page; only fall back to AniList's own page when the note
 		// (still) has no mal_id at all -- e.g. AniList-only webtoons with no MAL counterpart
 		url: malId ? `https://myanimelist.net/manga/${malId}` : orStr(media.siteUrl, p.url),
+		readUrl: deriveReadUrl(prev, p.url),
 		synopsis: orStr(stripAniListHtml(media.description), p.synopsis),
 	};
 }
@@ -425,6 +449,7 @@ export function renderManga(r: MangaRecord, myNotes: string, customSections: Cus
 		`rss: ${quotedOrNull(r.rss)}`,
 		`poster: ${quotedOrNull(r.poster)}`,
 		`url: ${quotedOrNull(r.url)}`,
+		`read_url: ${quotedOrNull(r.readUrl)}`,
 		'tags: [mangas, manga]',
 		'---',
 	];
@@ -445,6 +470,7 @@ export function renderManga(r: MangaRecord, myNotes: string, customSections: Cus
 	if (r.synopsis) b.push('## Synopsis', r.synopsis, '');
 	if (r.authors.length) b.push(`**Authors:** ${r.authors.join(', ')}`, '');
 	const links: string[] = [];
+	if (r.readUrl) links.push(`- [Read here](${r.readUrl})`);
 	if (r.url) links.push(`- [MAL page](${r.url})`);
 	if (r.rss) links.push(`- [RSS feed](${r.rss})`);
 	if (links.length) b.push('## Links', ...links, '');
@@ -454,9 +480,10 @@ export function renderManga(r: MangaRecord, myNotes: string, customSections: Cus
 	return fm.join('\n') + '\n' + b.join('\n');
 }
 
-/** Chapter source cascade: rss (if set) -> mangadex_id (if set) -> null (leave unchanged). */
-async function resolveChapterUpdate(fm: Record<string, string>, deps: SpecDeps): Promise<ChapterUpdate | null> {
-	const rss = stripNullSentinel(stripQuotes(fm['rss']));
+/** Chapter source cascade: rss (if set, incl. a feed just auto-found this sync via `rssOverride`)
+ * -> mangadex_id (if set) -> null (leave unchanged). */
+async function resolveChapterUpdate(fm: Record<string, string>, deps: SpecDeps, rssOverride?: string): Promise<ChapterUpdate | null> {
+	const rss = rssOverride || stripNullSentinel(stripQuotes(fm['rss']));
 	if (rss) {
 		try {
 			const xml = await deps.httpText(rss, {});
@@ -518,6 +545,58 @@ function mangaDexTitles(r: any): string[] {
 	const altTitleObjs: Record<string, string>[] = r?.attributes?.altTitles ?? [];
 	const titles = [...Object.values(titleObj), ...altTitleObjs.flatMap(o => Object.values(o))];
 	return titles.filter(Boolean).map((t: string) => String(t).toLowerCase());
+}
+
+const MANGAUPDATES_BASE = 'https://api.mangaupdates.com/v1';
+
+/** lowercase, trim, collapse whitespace, strip punctuation -- for a MangaUpdates title match
+ * that's forgiving of case/spacing/punctuation differences between sources. */
+function normalizeTitle(s: string): string {
+	return s
+		.toLowerCase()
+		.trim()
+		.replace(/[^\p{L}\p{N}\s]/gu, '')
+		.replace(/\s+/g, ' ');
+}
+
+/** Distinct MangaUpdates series_id values matching `query` by exact (normalized) title, excluding
+ * Doujinshi. 0 ids = no match, 1 = unique hit, 2+ = ambiguous -- caller decides what to do with each. */
+async function searchMangaUpdatesIds(query: string, deps: SpecDeps): Promise<number[]> {
+	const res = await deps.httpPostJson(`${MANGAUPDATES_BASE}/series/search`, { search: query, perpage: 10 }, {});
+	const results: any[] = res?.results ?? [];
+	const norm = normalizeTitle(query);
+	if (!norm) return []; // empty key would match any all-symbol/blank candidate
+	const matches = results.filter(r => r?.record?.type !== 'Doujinshi' && (normalizeTitle(r?.record?.title ?? '') === norm || normalizeTitle(r?.hit_title ?? '') === norm));
+	const ids = matches.map((r: any) => r?.record?.series_id).filter((id: any): id is number => typeof id === 'number');
+	return [...new Set(ids)];
+}
+
+/** Best-effort MangaUpdates series lookup, run only when the note has no rss yet (T4). Searches
+ * `title` first, falling back to `engName` only when `title` didn't land a unique match. Any
+ * failure (network error, ambiguous, no match) is non-fatal -- logged and skipped, leaving rss
+ * empty so the existing MangaDex fallback still runs. TmdbRateLimitError propagates uncaught,
+ * same retry-not-fallback reasoning as the resolve()/sync() AniList calls above. */
+async function findMangaUpdatesRss(title: string, engName: string, deps: SpecDeps): Promise<string> {
+	let ids: number[];
+	try {
+		ids = await searchMangaUpdatesIds(title, deps);
+	} catch (e) {
+		if (e instanceof TmdbRateLimitError) throw e;
+		deps.log(`manga mangaupdates search failed for "${title}": ${String(e)}`);
+		return '';
+	}
+	if (ids.length !== 1 && engName && engName !== title) {
+		try {
+			const engIds = await searchMangaUpdatesIds(engName, deps);
+			if (engIds.length === 1) ids = engIds;
+		} catch (e) {
+			if (e instanceof TmdbRateLimitError) throw e;
+			deps.log(`manga mangaupdates search failed for "${engName}": ${String(e)}`);
+		}
+	}
+	if (ids.length === 1) return `${MANGAUPDATES_BASE}/series/${ids[0]}/rss`;
+	deps.log(`manga mangaupdates: no unique match for "${title}" (${ids.length} candidates)`);
+	return '';
 }
 
 /** Best-effort MangaDex id resolve, run only when the note has no mangadex_id yet. Failure of any
@@ -667,17 +746,31 @@ export const mangaSpec: MediaTypeSpec = {
 		const prevLatestChapter = parseNumOrNull(fm['latest_chapter']);
 		const prevLastChapterDate = stripNullSentinel(stripQuotes(fm['last_chapter_date']));
 
+		// T4: chapter releases come from a tracker feed, not AniList/Jikan -- when the note has no
+		// rss yet, try to auto-find its MangaUpdates series feed so the chapter cascade below has
+		// something to read from this same sync.
+		let foundRss: string | undefined;
+		if (!stripNullSentinel(stripQuotes(fm['rss']))) {
+			foundRss = await findMangaUpdatesRss(record.title, record.engName, deps);
+			if (foundRss) record.rss = foundRss;
+		}
+
 		let flipped = false;
-		const newInfo = await resolveChapterUpdate(fm, deps);
+		const newInfo = await resolveChapterUpdate(fm, deps, foundRss);
 		if (newInfo) {
 			const chapterMode = newInfo.chapter !== null;
-			const prevPresent = chapterMode ? prevLatestChapter !== null : !!prevLastChapterDate;
+			// feed auto-found this sync = new source; the stored baseline came from another source
+			// (e.g. MangaDex's few EN chapters), so treat it as a seed pass, never a "new chapter"
+			const prevPresent = !foundRss && (chapterMode ? prevLatestChapter !== null : !!prevLastChapterDate);
 			const isUpdate = chapterMode
 				? prevLatestChapter === null || newInfo.chapter! > prevLatestChapter
 				: !prevLastChapterDate || (!!newInfo.date && newInfo.date > prevLastChapterDate);
 			if (isUpdate) {
 				record.latestChapter = newInfo.chapter;
+				// MangaUpdates release feeds carry no <pubDate> -- fall back to today rather than
+				// leaving last_chapter_date stale when a chapter bump is otherwise confirmed.
 				if (newInfo.date) record.lastChapterDate = newInfo.date;
+				else if (chapterMode) record.lastChapterDate = (deps.now ? deps.now() : new Date()).toISOString().slice(0, 10);
 				// seed pass (no prior stored baseline) -- record it as the new baseline, never
 				// flip/notify: mirrors watchlist build.ts's `prevLast &&` guard, there's no "new"
 				// chapter relative to an unknown starting point

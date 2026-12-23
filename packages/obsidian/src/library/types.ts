@@ -45,4 +45,5 @@ export interface SpecDeps {
 	getKey(name: 'rawg' | 'comicvine'): string; // '' when unset
 	log(msg: string): void;
 	notify(msg: string): void;
+	now?(): Date; // overridable clock for tests; defaults to `new Date()`
 }

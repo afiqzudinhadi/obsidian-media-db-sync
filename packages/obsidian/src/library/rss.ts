@@ -60,12 +60,16 @@ export function parseFeed(xml: string): FeedItem[] {
 }
 
 const CHAPTER_RE = /(chapter|ch\.?|#)\s*(\d+(\.\d+)?)/i;
+// MangaUpdates release-feed style ("Dandadan c.256", "v.18 c.150", "c.120-125", "c.45.5") -- \b
+// keeps this off a `c.` embedded in a word (e.g. "Etc.5"). A range takes the END number.
+const MU_CHAPTER_RE = /\bc\.\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?/i;
 
-/** /(chapter|ch\.?|#)\s*(\d+(\.\d+)?)/i → parseFloat; null when no match */
+/** MangaUpdates `c.N` token (incl. range/decimal) first, then (chapter|ch\.?|#) → parseFloat; null when no match */
 export function extractChapterNumber(title: string): number | null {
+	const mu = MU_CHAPTER_RE.exec(title);
+	if (mu) return parseFloat(mu[2] ?? mu[1]);
 	const m = CHAPTER_RE.exec(title);
-	if (!m) return null;
-	return parseFloat(m[2]);
+	return m ? parseFloat(m[2]) : null;
 }
 
 /**
